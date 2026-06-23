@@ -1,0 +1,61 @@
+{
+  "expo": {
+    "name": "Zoef",
+    "slug": "zoef",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "zoef",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.zoef.app",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Zoef uses your photo library when you add style inspiration or product reference images.",
+        "NSCameraUsageDescription": "Zoef uses your camera when you capture style inspiration or product reference images.",
+        "NSMicrophoneUsageDescription": "Zoef uses your microphone only when capturing video inspiration.",
+        "LSApplicationQueriesSchemes": ["spotify"]
+      }
+    },
+    "android": {
+      "package": "com.zoef.app",
+      "usesCleartextTraffic": true,
+      "queries": [
+        {
+          "intent": {
+            "action": "android.intent.action.VIEW",
+            "data": {
+              "scheme": "spotify"
+            }
+          }
+        }
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#FBF9F6"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Zoef uses your photo library when you add style inspiration or product reference images.",
+          "cameraPermission": "Zoef uses your camera when you capture style inspiration or product reference images.",
+          "microphonePermission": "Zoef uses your microphone only when capturing video inspiration."
+        }
+      ],
+      "expo-notifications",
+      "expo-video",
+      "expo-web-browser"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

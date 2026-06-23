@@ -1,0 +1,1046 @@
+// Zoe backend schema.
+// Source of truth for all columns / relations is PRD/Zoe_Content_Model_Sample_Data_Pack.md.
+// tsvector columns are added in the accompanying SQL migration — Prisma only
+// knows about them as `Unsupported("tsvector")`.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ObjectType {
+  place
+  restaurant
+  cafe
+  bar
+  perfume
+  album
+  track
+  fashion
+  sneaker
+  product
+}
+
+enum AuthProvider {
+  google
+  apple
+}
+
+enum ConnectedProvider {
+  spotify
+}
+
+enum MusicProvider {
+  spotify
+}
+
+enum MusicProviderItemType {
+  album
+  track
+}
+
+enum PostType {
+  photo
+  carousel
+  short_video
+}
+
+enum DetailLayout {
+  discovery_photo
+  album_review
+  product_hero
+  blog_story
+}
+
+enum PostKind {
+  place
+  music
+  blog
+  ranking_update
+}
+
+enum ListVisibility {
+  public
+  followers
+  private
+}
+
+enum RankingListType {
+  official_city_connected
+  custom_personal
+}
+
+enum OfficialCityCategory {
+  places_to_go
+  restaurant
+  cafe
+}
+
+enum ContributionSource {
+  official_personal_lists
+  pairwise_votes
+  hybrid
+}
+
+enum CityMembershipRole {
+  viewer
+  participant
+  qualified_local
+  verified_local
+}
+
+enum RankMovement {
+  up
+  down
+  new
+  stable
+}
+
+enum ReportSubjectType {
+  user
+  post
+  short
+  comment
+  short_comment
+}
+
+enum ReportReason {
+  spam
+  harassment
+  hate
+  sexual
+  violence
+  self_harm
+  misinformation
+  ip_violation
+  other
+}
+
+enum ReportStatus {
+  open
+  reviewed
+  actioned
+  dismissed
+}
+
+enum RestaurantBookmarkStatus {
+  want_to_try
+}
+
+enum RestaurantMealType {
+  breakfast
+  brunch
+  lunch
+  dinner
+  dessert
+  drinks
+  other
+}
+
+enum DiscoveryLocationMode {
+  home_city
+  anywhere
+}
+
+enum LocationPermissionState {
+  unknown
+  denied
+  granted
+}
+
+// -------- Auth -----------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  handle       String   @unique
+  displayName  String
+  passwordHash String?
+  avatarUrl    String?
+  bio          String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  homeCityId    String?
+  homeCity      City?    @relation("UserHomeCity", fields: [homeCityId], references: [id], onDelete: SetNull)
+  preferredCityId String?
+  preferredCity   City?  @relation("UserPreferredCity", fields: [preferredCityId], references: [id], onDelete: SetNull)
+  discoveryLocationMode DiscoveryLocationMode @default(home_city)
+  locationPermissionState LocationPermissionState @default(unknown)
+  interestTopics String[] @default([])
+
+  /// When set, the address is considered verified (login allowed as normal).
+  emailVerifiedAt                 DateTime?
+  emailVerificationTokenHash      String? @unique
+  emailVerificationExpiresAt      DateTime?
+  passwordResetTokenHash          String? @unique
+  passwordResetExpiresAt          DateTime?
+  /// Throttle POST /auth/resend-verification (authenticated).
+  lastVerificationEmailSentAt     DateTime?
+
+  sessions      Session[]
+  authProviders UserAuthProvider[]
+  connectedAccounts ConnectedAccount[]
+  oauthStates   OAuthState[]
+  posts         Post[]
+  lists         RankingList[]
+  comments      Comment[]
+  likes         Like[]
+  saves         Save[]
+  mentionsMade  PostMention[] @relation("PostMentionCreator")
+  mentionedInPosts PostMention[] @relation("PostMentionUser")
+  restaurantVisits RestaurantVisit[] @relation("RestaurantVisitAuthor")
+  restaurantVisitCompanions RestaurantVisitCompanion[]
+  restaurantBookmarks UserRestaurantBookmark[]
+  recentSearches RecentSearch[]
+  followedSearches FollowedSearch[]
+  brandSignals   UserBrandSignal[]
+  shorts        Short[]
+  shortLikes    ShortLike[]
+  shortSaves    ShortSave[]
+  shortComments ShortComment[]
+  cityMemberships UserCityMembership[]
+  pairwiseVotes   PairwiseVote[]
+  followers     Follow[]       @relation("follower")
+  following     Follow[]       @relation("followee")
+
+  // Moderation. Blocks hide content in BOTH directions (neither user sees
+  // the other anywhere in the app). `blocksMade` is "users I have
+  // blocked"; `blockedBy` is "users who have blocked me".
+  blocksMade     Block[]  @relation("blocker")
+  blockedBy      Block[]  @relation("blocked")
+  reportsMade    Report[] @relation("reporter")
+  pushTokens     PushToken[]
+
+  @@map("users")
+}
+
+model RecentSearch {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  query            String
+  normalizedQuery  String
+  inferredCategory String?
+  lastResultType   String?
+  lastResultId     String?
+  hits             Int      @default(1)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([userId, normalizedQuery])
+  @@index([userId, updatedAt])
+  @@map("recent_searches")
+}
+
+model FollowedSearch {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  query            String
+  normalizedQuery  String
+  inferredCategory String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([userId, normalizedQuery])
+  @@index([userId, updatedAt])
+  @@map("followed_searches")
+}
+
+// -------- Fashion brand/product routing --------------------------------
+
+model Brand {
+  id                 String   @id @default(cuid())
+  seedId             String   @unique @map("seed_id")
+  name               String
+  slug               String   @unique
+  brandType          String   @map("brand_type")
+  categoryFocus      String   @map("category_focus")
+  priceTier          String   @map("price_tier")
+  primaryRegion      String   @map("primary_region")
+  officialSite       String?  @map("official_site")
+  domain             String?
+  priority           String
+  routeStrategy      String   @map("route_strategy")
+  verificationStatus String   @map("verification_status")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  routeChecks BrandRouteCheck[]
+  feedSources BrandFeedSource[]
+  productGroups ProductGroup[]
+  signals UserBrandSignal[]
+
+  @@index([priority, name])
+  @@index([name])
+  @@map("brands")
+}
+
+model BrandRouteCheck {
+  id              String   @id @default(cuid())
+  brandId         String   @map("brand_id")
+  brand           Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  resolvedUrl     String?  @map("resolved_url")
+  httpStatus      Int?     @map("http_status")
+  robotsAllowed   Boolean? @map("robots_allowed")
+  termsChecked    Boolean  @default(false) @map("terms_checked")
+  platformHint    String?  @map("platform_hint")
+  sitemapUrl      String?  @map("sitemap_url")
+  productFeedHint String?  @map("product_feed_hint")
+  checkedAt       DateTime @default(now()) @map("checked_at")
+
+  @@index([brandId, checkedAt])
+  @@map("brand_route_checks")
+}
+
+model BrandFeedSource {
+  id                String   @id @default(cuid())
+  brandId           String   @map("brand_id")
+  brand             Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  sourceType        String   @map("source_type")
+  sourceName        String   @map("source_name")
+  affiliateNetwork  String?  @map("affiliate_network")
+  advertiserId      String?  @map("advertiser_id")
+  feedUrl           String?  @map("feed_url")
+  apiBaseUrl        String?  @map("api_base_url")
+  approvalStatus    String   @default("pending") @map("approval_status")
+  feedRightsStatus  String   @default("pending") @map("feed_rights_status")
+  refreshFrequency  String?  @map("refresh_frequency")
+  lastSyncedAt      DateTime? @map("last_synced_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@unique([brandId, sourceType, sourceName])
+  @@index([approvalStatus])
+  @@map("brand_feed_sources")
+}
+
+model ProductGroup {
+  id              String   @id @default(cuid())
+  brandId         String   @map("brand_id")
+  brand           Brand    @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  canonicalTitle  String   @map("canonical_title")
+  categoryId      String?  @map("category_id")
+  description     String?
+  gender          String?
+  colorFamily     String?  @map("color_family")
+  materialSummary String?  @map("material_summary")
+  imagePrimaryUrl String?  @map("image_primary_url")
+  status          String   @default("draft")
+  firstSeenAt     DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt      DateTime @default(now()) @map("last_seen_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  variants ProductVariant[]
+  signals UserBrandSignal[]
+
+  @@index([brandId, status, lastSeenAt])
+  @@index([categoryId])
+  @@map("product_groups")
+}
+
+model ProductVariant {
+  id                 String   @id @default(cuid())
+  productGroupId     String   @map("product_group_id")
+  productGroup       ProductGroup @relation(fields: [productGroupId], references: [id], onDelete: Cascade)
+  sourceProductId    String   @map("source_product_id")
+  colorName          String?  @map("color_name")
+  normalizedColor    String?  @map("normalized_color")
+  size               String?
+  sizeSystem         String?  @map("size_system")
+  sku                String?
+  gtin               String?
+  mpn                String?
+  imageUrl           String?  @map("image_url")
+  availabilityStatus String   @default("unknown") @map("availability_status")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  offers Offer[]
+
+  @@index([productGroupId])
+  @@index([sourceProductId])
+  @@index([sku])
+  @@map("product_variants")
+}
+
+model Offer {
+  id               String   @id @default(cuid())
+  productVariantId String   @map("product_variant_id")
+  productVariant   ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  retailerId       String?  @map("retailer_id")
+  source           String
+  price            Decimal? @db.Decimal(10, 2)
+  currency         String   @default("USD")
+  salePrice        Decimal? @map("sale_price") @db.Decimal(10, 2)
+  availability     String   @default("unknown")
+  productUrl       String   @map("product_url")
+  affiliateUrl     String?  @map("affiliate_url")
+  deepLinkUrl      String?  @map("deep_link_url")
+  lastSeenAt       DateTime @default(now()) @map("last_seen_at")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([productVariantId])
+  @@index([availability])
+  @@map("offers")
+}
+
+model UserBrandSignal {
+  id             String   @id @default(cuid())
+  userId         String?  @map("user_id")
+  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brandId        String?  @map("brand_id")
+  brand          Brand?   @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  productGroupId String?  @map("product_group_id")
+  productGroup   ProductGroup? @relation(fields: [productGroupId], references: [id], onDelete: SetNull)
+  eventType      String   @map("event_type")
+  query          String?
+  sourceScreen   String?  @map("source_screen")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@index([brandId, createdAt])
+  @@index([productGroupId, createdAt])
+  @@map("user_brand_signals")
+}
+
+model UserAuthProvider {
+  id                String       @id @default(cuid())
+  userId            String
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider          AuthProvider
+  providerAccountId String
+  email             String?
+  emailVerified     Boolean      @default(false)
+  displayName       String?
+  avatarUrl         String?
+  rawProfile        Json?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("user_auth_providers")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  // sha256(token || pepper) — raw token lives only with the client.
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  userAgent  String?
+  ipAddress  String?
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// -------- Catalog --------------------------------------------------------
+
+model Object {
+  id              String     @id @default(cuid())
+  type            ObjectType
+  title           String
+  subtitle        String?
+  city            String?
+  cityId          String?
+  cityRef         City?      @relation("ObjectCity", fields: [cityId], references: [id], onDelete: SetNull)
+  neighborhood    String?
+  tags            String[]
+  shortDescriptor String?
+  heroImage       String?
+  metadata        Json?
+  externalProvider String?
+  externalPlaceId  String?
+  externalPlaceIdRefreshedAt DateTime?
+  primaryType      String?
+  externalTypes    String[]   @default([])
+  latitude          Float?
+  longitude         Float?
+  createdAt       DateTime   @default(now())
+
+  // Generated tsvector column (see prisma/migrations/**/search.sql).
+  searchTsv       Unsupported("tsvector")? @map("search_tsv")
+
+  posts           Post[]
+  entries         RankingEntry[]
+  restaurantVisits RestaurantVisit[]
+  restaurantBookmarks UserRestaurantBookmark[]
+  cityRankingEntries CityRankingEntry[]
+  pairwiseVoteAsA PairwiseVote[] @relation("PairwiseObjectA")
+  pairwiseVoteAsB PairwiseVote[] @relation("PairwiseObjectB")
+  pairwiseVoteSelected PairwiseVote[] @relation("PairwiseSelectedObject")
+  shorts          Short[]
+  musicProviderItems MusicProviderItem[]
+
+  @@index([type])
+  @@index([city])
+  @@index([cityId])
+  @@index([latitude, longitude])
+  @@unique([externalProvider, externalPlaceId])
+  @@map("objects")
+}
+
+model MusicProviderItem {
+  id             String                @id @default(cuid())
+  objectId       String
+  object         Object                @relation(fields: [objectId], references: [id], onDelete: Cascade)
+  provider       MusicProvider
+  itemType       MusicProviderItemType
+  providerItemId String
+  spotifyUri     String?
+  webUrl         String
+  artworkUrl     String?
+  artists        String[]
+  albumName      String?
+  albumProviderId String?
+  releaseDate    String?
+  durationMs     Int?
+  explicit       Boolean              @default(false)
+  market         String?
+  rawMetadata    Json?
+  refreshedAt    DateTime             @default(now())
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  @@unique([provider, itemType, providerItemId])
+  @@unique([objectId, provider])
+  @@index([objectId])
+  @@index([provider, itemType])
+  @@map("music_provider_items")
+}
+
+model ConnectedAccount {
+  id                    String            @id @default(cuid())
+  userId                String
+  user                  User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider              ConnectedProvider
+  providerAccountId     String
+  displayName           String?
+  email                 String?
+  avatarUrl             String?
+  market                String?
+  scopes                String[]
+  encryptedAccessToken  String?
+  encryptedRefreshToken String?
+  accessTokenExpiresAt  DateTime?
+  rawProfile            Json?
+  disconnectedAt        DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  @@unique([userId, provider])
+  @@unique([provider, providerAccountId])
+  @@index([disconnectedAt])
+  @@map("connected_accounts")
+}
+
+model OAuthState {
+  state        String            @id
+  provider     ConnectedProvider
+  userId       String
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeVerifier String
+  redirectUri  String
+  expiresAt    DateTime
+  createdAt    DateTime          @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("oauth_states")
+}
+
+// -------- Social & content ----------------------------------------------
+
+model Post {
+  id             String        @id @default(cuid())
+  authorId       String
+  author         User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  objectId       String?
+  object         Object?       @relation(fields: [objectId], references: [id])
+
+  postKind       PostKind      @default(place)
+  postType       PostType      @default(photo)
+  detailLayout   DetailLayout  @default(discovery_photo)
+  imageUrl       String        @default("")
+
+  headline       String
+  caption        String
+  tags           String[]
+
+  // Denormalised ranking context shown on the card / detail.
+  rankingListId  String?
+  rankingList    RankingList?  @relation(fields: [rankingListId], references: [id])
+  rankingRank    Int?
+  rankingMovement RankMovement? @default(stable)
+  rankingDelta   Int?
+
+  locationLabel  String?
+  aspect         String?       @default("tall") // tall | square | wide
+  featured       Boolean       @default(false)
+
+  publishedAt    DateTime      @default(now())
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  searchTsv      Unsupported("tsvector")? @map("search_tsv")
+
+  comments       Comment[]
+  likes          Like[]
+  saves          Save[]
+  mentions       PostMention[]
+  restaurantVisit RestaurantVisit? @relation("PostRestaurantVisit")
+
+  @@index([authorId, publishedAt])
+  @@index([publishedAt])
+  @@index([rankingListId])
+  @@map("posts")
+}
+
+model RankingList {
+  id          String         @id @default(cuid())
+  ownerId     String
+  owner       User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title       String
+  category    String
+  description String?
+  visibility  ListVisibility @default(public)
+  coverImage  String?
+  cityId      String?
+  city        City?          @relation("RankingListCity", fields: [cityId], references: [id], onDelete: SetNull)
+  listType    RankingListType @default(custom_personal)
+  countsTowardCityRanking Boolean @default(false)
+  linkedCityRankingListId String?
+  linkedCityRankingList   OfficialCityRankingList? @relation(fields: [linkedCityRankingListId], references: [id], onDelete: SetNull)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  entries     RankingEntry[]
+  posts       Post[]
+
+  @@index([ownerId])
+  @@index([category])
+  @@index([cityId])
+  @@index([linkedCityRankingListId])
+  @@index([listType])
+  @@map("ranking_lists")
+}
+
+model RankingEntry {
+  id        String       @id @default(cuid())
+  listId    String
+  list      RankingList  @relation(fields: [listId], references: [id], onDelete: Cascade)
+  objectId  String
+  object    Object       @relation(fields: [objectId], references: [id])
+  rank      Int
+  movement  RankMovement @default(stable)
+  delta     Int?
+  note      String?
+  imageUrl  String?
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  restaurantVisit RestaurantVisit? @relation("RankingEntryRestaurantVisit")
+
+  @@unique([listId, objectId])
+  @@unique([listId, rank])
+  @@index([listId])
+  @@map("ranking_entries")
+}
+
+model PostMention {
+  id          String   @id @default(cuid())
+  postId      String
+  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation("PostMentionUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdById String
+  createdBy   User     @relation("PostMentionCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([postId, userId])
+  @@index([userId, createdAt])
+  @@index([createdById])
+  @@map("post_mentions")
+}
+
+model RestaurantVisit {
+  id             String              @id @default(cuid())
+  authorId       String
+  author         User                @relation("RestaurantVisitAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  objectId       String
+  object         Object              @relation(fields: [objectId], references: [id], onDelete: Cascade)
+  postId         String?             @unique
+  post           Post?               @relation("PostRestaurantVisit", fields: [postId], references: [id], onDelete: Cascade)
+  rankingEntryId String?             @unique
+  rankingEntry   RankingEntry?       @relation("RankingEntryRestaurantVisit", fields: [rankingEntryId], references: [id], onDelete: Cascade)
+  visitedAt      DateTime?
+  mealType       RestaurantMealType?
+  priceTier      Int?
+  note           String?
+  labels         String[]            @default([])
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  companions RestaurantVisitCompanion[]
+  dishes     RestaurantVisitDish[]
+
+  @@index([authorId, createdAt])
+  @@index([objectId, createdAt])
+  @@map("restaurant_visits")
+}
+
+model RestaurantVisitCompanion {
+  visitId   String
+  visit     RestaurantVisit @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime        @default(now())
+
+  @@id([visitId, userId])
+  @@index([userId, createdAt])
+  @@map("restaurant_visit_companions")
+}
+
+model RestaurantVisitDish {
+  id          String          @id @default(cuid())
+  visitId     String
+  visit       RestaurantVisit @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  name        String
+  note        String?
+  recommended Boolean         @default(false)
+  createdAt   DateTime        @default(now())
+
+  @@index([visitId])
+  @@index([name])
+  @@map("restaurant_visit_dishes")
+}
+
+model UserRestaurantBookmark {
+  id        String                   @id @default(cuid())
+  userId    String
+  user      User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  objectId  String
+  object    Object                   @relation(fields: [objectId], references: [id], onDelete: Cascade)
+  status    RestaurantBookmarkStatus @default(want_to_try)
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+
+  @@unique([userId, objectId, status])
+  @@index([userId, status, createdAt])
+  @@index([objectId, status])
+  @@map("user_restaurant_bookmarks")
+}
+
+// -------- Rank Hub -------------------------------------------------------
+
+model City {
+  id                 String   @id @default(cuid())
+  name               String
+  state              String?
+  country            String
+  activeRankersCount Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  objects       Object[] @relation("ObjectCity")
+  officialLists OfficialCityRankingList[]
+  userLists     RankingList[] @relation("RankingListCity")
+  memberships   UserCityMembership[]
+  pairwiseVotes PairwiseVote[]
+  homeUsers      User[] @relation("UserHomeCity")
+  preferredUsers User[] @relation("UserPreferredCity")
+
+  @@unique([name, state, country])
+  @@map("cities")
+}
+
+model OfficialCityRankingList {
+  id                       String               @id @default(cuid())
+  cityId                   String
+  city                     City                 @relation(fields: [cityId], references: [id], onDelete: Cascade)
+  title                    String
+  slug                     String
+  category                 OfficialCityCategory
+  isOfficial               Boolean              @default(true)
+  acceptsUserContribution  Boolean              @default(true)
+  contributionSource       ContributionSource   @default(hybrid)
+  activeRankersCount       Int                  @default(0)
+  lastRecalculatedAt       DateTime?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  entries       CityRankingEntry[]
+  userLists     RankingList[]
+  pairwiseVotes PairwiseVote[]
+
+  @@unique([cityId, slug])
+  @@index([cityId, category])
+  @@map("official_city_ranking_lists")
+}
+
+model CityRankingEntry {
+  id                    String                  @id @default(cuid())
+  cityRankingListId     String
+  cityRankingList       OfficialCityRankingList @relation(fields: [cityRankingListId], references: [id], onDelete: Cascade)
+  objectId              String
+  object                Object                  @relation(fields: [objectId], references: [id])
+  rank                  Int
+  previousRank          Int?
+  citytasteScore        Float                   @default(0)
+  rawRankPoints         Float                   @default(0)
+  confidenceMultiplier  Float                   @default(1)
+  recencyMultiplier     Float                   @default(1)
+  localRankersCount     Int                     @default(0)
+  movement              RankMovement            @default(new)
+  movementDelta         Int?
+  tagsSummary           String[]
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+
+  @@unique([cityRankingListId, objectId])
+  @@unique([cityRankingListId, rank])
+  @@index([cityRankingListId])
+  @@index([objectId])
+  @@map("city_ranking_entries")
+}
+
+model UserCityMembership {
+  id          String             @id @default(cuid())
+  userId      String
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cityId      String
+  city        City               @relation(fields: [cityId], references: [id], onDelete: Cascade)
+  role        CityMembershipRole @default(viewer)
+  isHomeCity  Boolean            @default(false)
+  trustWeight Float              @default(1)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@unique([userId, cityId])
+  @@index([cityId])
+  @@map("user_city_memberships")
+}
+
+model PairwiseVote {
+  id                        String                  @id @default(cuid())
+  userId                    String
+  user                      User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cityId                    String
+  city                      City                    @relation(fields: [cityId], references: [id], onDelete: Cascade)
+  officialCityRankingListId String
+  officialCityRankingList   OfficialCityRankingList @relation(fields: [officialCityRankingListId], references: [id], onDelete: Cascade)
+  objectAId                 String
+  objectA                   Object                  @relation("PairwiseObjectA", fields: [objectAId], references: [id])
+  objectBId                 String
+  objectB                   Object                  @relation("PairwiseObjectB", fields: [objectBId], references: [id])
+  selectedObjectId          String?
+  selectedObject            Object?                 @relation("PairwiseSelectedObject", fields: [selectedObjectId], references: [id])
+  skipped                   Boolean                 @default(false)
+  contextPrompt             String
+  trustWeightAtVoteTime     Float                   @default(1)
+  createdAt                 DateTime                @default(now())
+
+  @@index([userId, officialCityRankingListId, createdAt])
+  @@index([officialCityRankingListId, createdAt])
+  @@index([cityId])
+  @@map("pairwise_votes")
+}
+
+// -------- Graph ---------------------------------------------------------
+
+model Follow {
+  followerId String
+  follower   User     @relation("follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followeeId String
+  followee   User     @relation("followee", fields: [followeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@id([followerId, followeeId])
+  @@index([followeeId])
+  @@map("follows")
+}
+
+model Like {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, postId])
+  @@index([postId])
+  @@map("likes")
+}
+
+model Save {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, postId])
+  @@index([postId])
+  @@map("saves")
+}
+
+model Comment {
+  id        String    @id @default(cuid())
+  postId    String
+  post      Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    Comment?  @relation("replies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   Comment[] @relation("replies")
+
+  body      String
+  likes     Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([postId, createdAt])
+  @@index([parentId])
+  @@map("comments")
+}
+
+model Short {
+  id         String   @id @default(cuid())
+  authorId   String
+  author     User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  objectId   String
+  object     Object   @relation(fields: [objectId], references: [id])
+
+  hookLine   String
+  caption    String
+  audioLabel String?
+  heroImage  String
+  videoUrl   String?
+
+  rankingListTitle String?
+  rankingRank      Int?
+  rankingMovement  RankMovement? @default(stable)
+
+  publishedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  likedBy  ShortLike[]
+  savedBy  ShortSave[]
+  comments ShortComment[]
+
+  @@index([authorId, publishedAt])
+  @@index([publishedAt])
+  @@map("shorts")
+}
+
+model ShortLike {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shortId   String
+  short     Short    @relation(fields: [shortId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, shortId])
+  @@index([shortId])
+  @@map("short_likes")
+}
+
+model ShortSave {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shortId   String
+  short     Short    @relation(fields: [shortId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, shortId])
+  @@index([shortId])
+  @@map("short_saves")
+}
+
+model ShortComment {
+  id        String         @id @default(cuid())
+  shortId   String
+  short     Short          @relation(fields: [shortId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User           @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    ShortComment?  @relation("shortCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   ShortComment[] @relation("shortCommentReplies")
+
+  body      String
+  likes     Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([shortId, createdAt])
+  @@index([parentId])
+  @@map("short_comments")
+}
+
+// -------- Moderation ----------------------------------------------------
+
+// User-to-user block. A single row hides content symmetrically — both
+// sides of the pair stop seeing each other in feeds, search, comments,
+// notifications, and profile pages. Apple Guideline 1.2 requires this
+// for any UGC app.
+model Block {
+  blockerId String
+  blocker   User     @relation("blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blockedId String
+  blocked   User     @relation("blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("blocks")
+}
+
+// User-submitted report against content or another user. Reports are
+// write-only for end users; review happens out-of-band (ops tooling /
+// admin). Apple Guideline 1.2 requires in-app reporting for UGC.
+model Report {
+  id          String            @id @default(cuid())
+  reporterId  String
+  reporter    User              @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  subjectType ReportSubjectType
+  subjectId   String
+  reason      ReportReason
+  details     String?
+  status      ReportStatus      @default(open)
+  createdAt   DateTime          @default(now())
+  resolvedAt  DateTime?
+
+  @@index([reporterId])
+  @@index([subjectType, subjectId])
+  @@index([status, createdAt])
+  @@map("reports")
+}
+
+// Device-level Expo push token registration. A token can move across users
+// (log out/login on shared phone), so we key on `token` and upsert.
+model PushToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String    @unique
+  platform   String?
+  appVersion String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  lastSeenAt DateTime  @default(now())
+  disabledAt DateTime?
+
+  @@index([userId])
+  @@index([disabledAt])
+  @@map("push_tokens")
+}
